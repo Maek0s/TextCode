@@ -5,6 +5,7 @@ import { BsFillKeyboardFill } from "react-icons/bs";
 import { MdError } from "react-icons/md";
 
 import { playKeySound } from '../sound/keysounds.jsx';
+import { useGameClock } from '../hooks/useGameClock.jsx';
 import { useRandomWord } from '../hooks/usePhrases.jsx';
 
 import "../../styles/Gamemodes.css"
@@ -16,14 +17,8 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
     const { word, getWord } = useRandomWord()
     const [ written, setWritten ] = useState("")
     
-    // Variables de tiempo y de estado del juego
-    const [ mode, setMode ] = useState(null)
-    const [ timeLeft, setTimeLeft ] = useState(0)
-    const intervalRef = useRef(null)
-    const [ stats, setStats ] = useState([])
-
-    const modeRef = useRef(mode);
-    useEffect(() => { modeRef.current = mode }, [mode]);
+    // Estadísticas de la partida en curso
+    const statsRef = useRef([])
 
     // Función para disparar notificación
     const triggerNotification = (config) => {
@@ -38,88 +33,61 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
     }, [getWord, setNumberLetter])
 
     // Método para finalizar el juego
-    const finishGame = useCallback((currentMode) => {
-        setGameState(false);
+    const finishGame = () => {
+        const finalTime = stop()
+        if (finalTime === null) return
 
-        if (!currentMode) currentMode = modeRef.current;
+        setGameState(false)
 
-        if (currentMode === 'infinite' || currentMode === 'timed') {
-            if (calculateStats(stats)) {
-                if (settings.enableFinalScreen) {
-                    setFinalScreen(stats)
-                    setShowFinalScreen(true)
-                }
-            }
+        const stats = [...statsRef.current]
+
+        // Se guarda el progreso de la palabra actual
+        if (written.length > 0) {
+            const correct = written.split("").filter((letter, index) => letter === word[index]).length
+
+            stats.push({
+                letterCorrect: correct,
+                letterWrong: written.length - correct,
+                correctWord: written === word,
+                word: word
+            })
         }
 
-        setTimeLeft(0)
+        if (calculateStats(stats, finalTime) && settings.enableFinalScreen) {
+            setFinalScreen(stats)
+            setShowFinalScreen(true)
+        }
+
+        statsRef.current = []
         setWritten("")
+        setNumberLetter(0)
         getWord()
-        setStats([])
-        setMode(null)
+    }
 
-        if (intervalRef.current) {
-            clearInterval(intervalRef.current)
-            intervalRef.current = null
-        }
-    }, [stats, getWord, setFinalScreen, setShowFinalScreen, timeLeft]);
+    const { timeLeft, start, stop } = useGameClock(finishGame)
 
     const startCountdown = (seconds) => {
-        if (intervalRef.current) {
-            clearInterval(intervalRef.current)
-            intervalRef.current = null
-        }
-        
+        statsRef.current = []
         setGameState(true)
-        
-        if (seconds === -1) {
-            setMode('infinite')
-            setTimeLeft(0)
-            intervalRef.current = setInterval(() => {
-                setTimeLeft(prev => prev + 1)
-            }, 1000)
-            return
-        }
-
-        setMode('timed')
-        setTimeLeft(seconds)
-
-        intervalRef.current = setInterval(() => {
-            setTimeLeft(prev => {
-                if (prev <= 1) {
-                    clearInterval(intervalRef.current)
-                    intervalRef.current = null
-                    finishGame('timed')
-                    return 0
-                }
-                return prev - 1
-            })
-        }, 1000)
+        start(seconds)
     }
 
     // Calcular las estadísticas
-    const calculateStats = (stats) => {
+    const calculateStats = (stats, time) => {
         let wpmBruto = 0
         let wpmNeto = 0
         let correctLetters = 0
         let incorrectLetters = 0
-
-        let time = 0
 
         stats.forEach(stat => {
             correctLetters += stat.letterCorrect
             incorrectLetters += stat.letterWrong
         })
 
-        if (timer === -1)
-            time = timeLeft
-        else
-            time = timer
-
         wpmBruto = Math.round(((correctLetters + incorrectLetters) / 5) / (time / 60))
         wpmNeto = Math.round(((correctLetters - incorrectLetters) / 5) / (time / 60))
 
-        stats.time = time
+        stats.time = Math.round(time)
         stats.wpmBruto = wpmBruto
         stats.wpmNeto = wpmNeto
 
@@ -174,13 +142,6 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
         return true
     }
 
-    // Limpiar al desmontar
-    useEffect(() => {
-        return () => {
-            if (intervalRef.current) clearInterval(intervalRef.current)
-        }
-    }, [])
-
     // Gestión de input
     useEffect(() => {
         function handleKeyDown(event) {
@@ -210,17 +171,7 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
             // Controlar el reinicio del juego
             if (event.key.toLowerCase() === "escape" || event.keyCode === 27) {
                 event.preventDefault()
-                if (modeRef.current === 'infinite') finishGame()
-                else {
-                    triggerNotification({
-                        message: `Solo puedes parar el temporizador en modo infinito`,
-                        icon: <MdError />,
-                        backgroundColor: "#fd0a0aff",
-                        textColor: "#fff",
-                        duration: 4000,
-                        width: "550px",
-                        position: "top-center"
-                })}
+                finishGame()
             }
         }
         
@@ -230,7 +181,7 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
         return () => {
             window.removeEventListener('keydown', handleKeyDown)
         };
-    }, [word, settings, gameState, timer, resetGame, setNumberLetter])
+    })
 
     // Control al terminar la palabra
     useEffect(() => {
@@ -261,7 +212,7 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
                     word: word
                 }
 
-                stats.push(newStats)
+                statsRef.current.push(newStats)
             }
 
             resetGame()
@@ -310,17 +261,7 @@ function OneWord({ finalScreen, setFinalScreen, setShowFinalScreen,
                     <button className="stopButton"
                             onClick={(e) => {
                                 e.currentTarget.blur()
-                                if (modeRef.current === 'infinite') finishGame()
-                                else {
-                                    triggerNotification({
-                                        message: `Solo puedes parar el temporizador en modo infinito`,
-                                        icon: <MdError />,
-                                        backgroundColor: "#fd0a0aff",
-                                        textColor: "#fff",
-                                        duration: 4000,
-                                        width: "550px",
-                                        position: "top-center"
-                                })}
+                                finishGame()
                             }}
                             tabIndex="-1">
                         <FaRegStopCircle className="icon"/>

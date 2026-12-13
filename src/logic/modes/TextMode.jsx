@@ -1,10 +1,11 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { FaRegStopCircle, FaPlay } from "react-icons/fa";
 import { BsFillKeyboardFill } from "react-icons/bs";
 import { MdError } from "react-icons/md";
 
 import { playKeySound } from '../sound/keysounds.jsx';
+import { useGameClock } from '../hooks/useGameClock.jsx';
 
 import "../../App.css"
 
@@ -12,14 +13,8 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
                     phrase, setPhrase, numberLetter, setNumberLetter, phraseRandom,
                     resetGame, settings, timer, gameState, setGameState, setNotification } ) {
 
-    // Variables de tiempo y de estado del juego
-    const [ mode, setMode ] = useState(null)
-    const [ timeLeft, setTimeLeft ] = useState(0)
-    const intervalRef = useRef(null)
-    const [ stats, setStats ] = useState([])
-    
-    const modeRef = useRef(mode)
-    useEffect(() => { modeRef.current = mode }, [mode])
+    // Estadísticas de la partida en curso
+    const statsRef = useRef([])
 
     // Función para disparar notificación
     const triggerNotification = (config) => {
@@ -27,10 +22,13 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
     }
 
     // Método para finalizar el juego
-    const finishGame = useCallback((currentMode) => {
+    const finishGame = () => {
+        const finalTime = stop()
+        if (finalTime === null) return
+
         setGameState(false)
 
-        if (!currentMode) currentMode = modeRef.current
+        const stats = [...statsRef.current]
 
         // Se guarda el progreso de la frase actual
         if (phraseRandom && phrase.length > 0) {
@@ -42,75 +40,30 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
                 else wrong++
             })
 
-            let newStats = {
+            stats.push({
                 letterCorrect: correct,
                 letterWrong: wrong,
                 correctPhrase: phrase === phraseRandom,
                 phrase: phraseRandom
-            }
-
-            setStats(prev => [...prev, newStats])
+            })
         }
 
-        let finalTime = 0
-        
-        if (currentMode === 'infinite')
-            finalTime = timeLeft
-        else
-            finalTime = timer
-
-        if (currentMode === 'infinite' || currentMode === 'timed') {
-            if (calculateStats(stats, finalTime)) {
-                if (settings.enableFinalScreen) {
-                    setFinalScreen(stats)
-                    setShowFinalScreen(true)
-                }
-            }
+        if (calculateStats(stats, finalTime) && settings.enableFinalScreen) {
+            setFinalScreen(stats)
+            setShowFinalScreen(true)
         }
 
-        setTimeLeft(0)
-        setStats([])
+        statsRef.current = []
         setPhrase("")
         setNumberLetter(0)
-        setMode(null)
+    }
 
-        if (intervalRef.current) {
-            clearInterval(intervalRef.current)
-            intervalRef.current = null
-        }
-    }, [stats, mode, setFinalScreen, setShowFinalScreen, timeLeft])
+    const { timeLeft, start, stop } = useGameClock(finishGame)
 
     const startCountdown = (seconds) => {
-        if (intervalRef.current) {
-            clearInterval(intervalRef.current)
-            intervalRef.current = null
-        }
-        
+        statsRef.current = []
         setGameState(true)
-        
-        if (seconds === -1) {
-            setTimeLeft(0)
-            setMode('infinite')
-            intervalRef.current = setInterval(() => {
-                setTimeLeft(prev => prev + 1)
-            }, 1000)
-            return
-        }
-
-        setMode('timed')
-        setTimeLeft(seconds)
-
-        intervalRef.current = setInterval(() => {
-            setTimeLeft(prev => {
-                if (prev <= 1) {
-                    clearInterval(intervalRef.current)
-                    intervalRef.current = null
-                    finishGame('timed')
-                    return 0
-                }
-                return prev - 1
-            })
-        }, 1000)
+        start(seconds)
     }
 
     // Calcula las estadísticas
@@ -128,7 +81,7 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
         wpmBruto = Math.round(((correctLetters + incorrectLetters) / 5) / (finalTime / 60))
         wpmNeto = Math.round(((correctLetters - incorrectLetters) / 5) / (finalTime / 60))
 
-        stats.time = finalTime
+        stats.time = Math.round(finalTime)
         stats.wpmBruto = wpmBruto
         stats.wpmNeto = wpmNeto
 
@@ -183,13 +136,6 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
         return true
     }
 
-    // Limpiar al desmontar
-    useEffect(() => {
-        return () => {
-            if (intervalRef.current) clearInterval(intervalRef.current)
-        }
-    }, [])
-
     // Gestión de input
     useEffect(() => {
         function handleKeyDown(event) {
@@ -218,17 +164,7 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
             // Parar el juego
             if (event.key === "Escape" || event.keyCode === 27) {
                 event.preventDefault()
-                if (modeRef.current === 'infinite') finishGame()
-                else {
-                    triggerNotification({
-                        message: `Solo puedes parar el temporizador en modo infinito`,
-                        icon: <MdError />,
-                        backgroundColor: "#fd0a0aff",
-                        textColor: "#fff",
-                        duration: 2000,
-                        width: "550px",
-                        position: "top-center"
-                })}
+                finishGame()
             }
         }
         
@@ -238,8 +174,7 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
         return () => {
             window.removeEventListener('keydown', handleKeyDown)
         };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [numberLetter, phrase, phraseRandom, timer])
+    })
     
     // Sumar estadísticas al completar una frase
     useEffect(() => {
@@ -259,7 +194,7 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
                 phrase: phraseRandom
             }
 
-            stats.push(newStats)
+            statsRef.current.push(newStats)
 
             // Pide nueva frase y resetea input
             resetGame()
@@ -324,17 +259,7 @@ function TextMode({ finalScreen, setFinalScreen, setShowFinalScreen,
                         <button className="stopButton"
                                 onClick={(e) => {
                                     e.currentTarget.blur()
-                                    if (modeRef.current === 'infinite') finishGame()
-                                    else {
-                                        triggerNotification({
-                                            message: `Solo puedes parar el temporizador en modo infinito`,
-                                            icon: <MdError />,
-                                            backgroundColor: "#fd0a0aff",
-                                            textColor: "#fff",
-                                            duration: 4000,
-                                            width: "550px",
-                                            position: "top-center"
-                                    })}
+                                    finishGame()
                                 }}
                                 tabIndex="-1">
                             <FaRegStopCircle className="icon"/>
